@@ -1,0 +1,31 @@
+Day 6 答题纸（唯一一份，题目已写好，只在【答】后面写）
+
+说明：理论文档里没有另设自测题，全部 5 题只在这一份答。
+答不出就写「不会」，比抄一段自己看不懂的强。
+
+
+Q1. 什么是类型擦除（type erasure）？擦成什么类型？举一个「因为擦除所以做不到」的例子。
+
+【答】类型擦除：泛型只在编译期存在，编译成字节码后，类型参数会被替换成它们的边界；如果没有边界，就替换成 Object。
+   擦成什么：<T> → Object <T extends Number> → Number <T extends Comparable<T>> → Comparable
+
+因为擦除泛型 不能重载泛型不同的方法  void f(List<String> list) {}  void f(List<Integer> list) {} // 编译错误，因为编译后泛型擦除了
+
+Q2. <T extends Comparable<T>> 里的 extends 起什么作用？把 extends 那半截去掉，方法里哪一句会编译不过？
+
+【答】给T设置上界 要求T必须实现Comparable 如果extends去掉了 编译器在泛型擦除后将T当成普通的Object 没有compareto方法 调用compareto失败
+
+
+Q3. 代码 Arrays.asList("a", "b").add("c") 会发生什么？为什么？
+
+【答】报错，因为返回的是不可修改视图，但如果修改原集合对象 视图相应的会改变
+
+
+Q4. Arrays.asList(new int[]{1,2,3}).size() 返回多少？为什么不是 3？
+
+【答】1 因为int[]是基本类型 泛型擦除只能对对象
+
+
+Q5. Collections.sort 是「稳定排序」，稳定是什么意思？举一个业务里必须靠它的场景。
+
+【答】稳定指“排序键相同的元素，排序后相对顺序和排序前一模一样”。 比如学生成绩有相同的分数可以优先按照学号或者姓名排序 保证稳定性
