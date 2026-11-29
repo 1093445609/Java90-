@@ -1,0 +1,101 @@
+Day 8 答题纸（唯一一份，题目已写好，只在【答】后面写）
+
+说明：理论文档末尾没有另设自测题，全部 5 题只在这一份答。
+答不出就写「不会」，比抄一段自己看不懂的强。
+Q4 是排查题，必须按「谁 / 什么时候 / 会怎样 / 怎么修」四格逐条写，只点名不落修法按错算。
+
+
+Q1. Lambda 表达式和匿名内部类有什么区别？至少说出 3 点（提示：this 指向、编译产物、变量捕获规则、
+    类型推断，任选 3 个讲清楚）。
+
+【答】‌
+1.this 指向不同‌：Lambda 表达式中的 this 指向的是包含该 Lambda 的外部类实例；而匿名内部类中的 this 指向的是匿名内部类自身的实例。
+2. ‌编译产物不同‌：Lambda 表达式在编译时不会生成独立的 .class 文件，而是通过 invokedynamic 指令在运行时动态生成；匿名内部类在编译时会生成一个独立的 .class 文件（如 OuterClass$1.class）。
+3.变量捕获规则不同‌：Lambda 表达式对局部变量的捕获要求更严格，必须是“事实上的 final”（effectively final），即变量在初始化后不能被修改；虽然匿名内部类也要求 final，但在早期 Java 版本中语法检查略有差异，且 Lambda 不允许在表达式体内修改捕获的局部变量，语义上更强调不可变性
+
+
+Q2. Stream 的「中间操作」和「终止操作」有什么区别？什么叫「惰性求值」？
+    举一个「只写了中间操作、没接终止操作，结果什么都没发生」的例子，并说明为什么。
+
+【答】
+‌中间操作‌（如 filter, map, sorted）：返回一个新的 Stream 对象，支持链式调用，且通常是懒执行的。
+‌终止操作‌（如 collect, forEach, count）：触发流的遍历和执行，产生最终结果或副作用，流一旦执行终止操作后即被关闭，不能再次使用。
+‌惰性求值‌：
+指中间操作不会立即执行，只有当终止操作被调用时，整个流的处理管道才会真正开始遍历数据并执行计算。这允许 JVM 进行优化（如短路操作、融合操作）。
+Stream<String> stream = list.stream().filter(s -> {
+    System.out.println("Processing: " + s);
+    return s.length() > 2;
+});
+// 没有调用 .collect() 或其他终止操作
+‌现象‌：控制台没有任何输出，filter 中的逻辑未执行。
+‌原因‌：因为缺少终止操作，Stream 管道从未被触发，惰性求值导致中间操作被挂起，没有任何数据处理发生。
+
+Q3. Optional.ofNullable(x).orElse(expensive()) 和 Optional.ofNullable(x).orElseGet(() -> expensive())
+    有什么区别？在什么情况下前者会真的出事（不是理论上的性能差异，要说清触发条件）？
+
+【答】
+区别‌：
+
+orElse(expensive())：无论 Optional 中是否有值，expensive() 方法‌都会立即执行‌。如果 Optional 有值，该方法的返回值会被丢弃。
+orElseGet(() -> expensive())：只有当 Optional 为空（null）时，才会执行 lambda 表达式中的 expensive() 方法。
+‌出事的情况（触发条件）‌：
+当 expensive() 方法具有‌副作用‌（Side Effect）或‌抛出异常‌时，前者会出问题。
+具体场景：假设 expensive() 是一个删除数据库记录或发送网络请求的方法。
+
+如果 x 不为 null（Optional 有值），使用 orElse(expensive()) 会导致‌不必要的删除操作或网络请求被执行‌，尽管业务逻辑上并不需要这个结果。这不仅浪费资源，还可能造成数据错误或非幂等操作的重复执行。
+如果 expensive() 内部抛出了运行时异常，即使 x 不为 null，程序也会因为 orElse 的参数预计算而崩溃，而 orElseGet 则会正常返回 x 的值而不触发展开异常。
+
+Q4. 【排查题 · 四格作答】下面这段代码想实现「返回长度 > 2 的前 n 个字符串」，
+    并且约定：src 为 null 或 n <= 0 时抛 IllegalArgumentException。
+    代码里有 3 处错。每处按四格写清楚：
+        谁（哪一行 / 哪个变量）、什么时候（什么输入下会犯）、
+        会怎样（现象或异常类名）、怎么修（给出改好的代码）。
+
+        static List<String> pick(List<String> src, int n) {
+            src.stream().filter(x -> x.length() > 2);                      // A
+            java.util.stream.Stream<String> s = src.stream();
+            List<String> r = s.limit(n).collect(Collectors.toList());       // B
+            s.count();                                                      // C
+            return r;
+        }
+
+    错 1：
+    【谁】A 行：src.stream().filter(x -> x.length() > 2);
+    【什么时候】任何非空 src 输入下。
+    【会怎样】该行代码创建了一个新的 Stream 但未被赋值给任何变量，也未连接终止操作，导致过滤逻辑完全失效（被垃圾回收），后续 B 行使用的是未经过滤的原始流。
+    【怎么修】将过滤结果赋值给变量或链式调用，例如：Stream<String> filtered = src.stream().filter(x -> x.length() > 2); 并在后续使用 filtered。
+
+    错 2：
+    【谁】B 行：List<String> r = s.limit(n).collect(Collectors.toList()); 以及 C 行：s.count();
+    【什么时候】代码执行到 C 行 s.count() 时。
+    【会怎样】抛出 java.lang.IllegalStateException: stream has already been operated upon or closed。因为 Stream s 在 B 行已经被终止操作 collect 消费并关闭了，不能再次用于 C 行的 count。
+    【怎么修】删除 C 行 s.count();。题目要求返回前 n 个字符串，不需要 count。如果必须保留逻辑，应重新创建流，但根据题意只需修复错误，删除无效且报错的 C 行即可。
+
+    错 3：
+    【谁】方法入口参数校验缺失（隐含在 A/B/C 之前的逻辑缺失，或者针对 A 行潜在的空指针）。修正：仔细审题，题目约定“src 为 null 或 n <= 0 时抛 IllegalArgumentException”，但代码中完全没有这个校验。
+    【谁】方法体开头，缺少对 src 和 n 的校验。
+    【什么时候】当调用 pick(null, 5) 或 pick(list, -1) 时。
+    【会怎样】若 src 为 null，A 行或 B 行调用 src.stream() 会抛出 NullPointerException，而不是约定的 IllegalArgumentException；若 n <= 0，limit(n) 虽不报错但逻辑不符约定。
+    【怎么修】在方法第一行添加校验：if (src == null || n <= 0) {
+                        throw new IllegalArgumentException();
+                    }
+
+
+
+Q5. parallelStream() 一定更快吗？说出 2 个不适合用并行流的场景，
+    并解释「有状态的 lambda（在 lambda 里改外部变量 / 外部集合）」为什么在并行流下危险。
+
+【答】
+不一定更快‌。并行流引入了线程切换、上下文合并和任务拆分的开销，对于小数据集或简单操作，串行流往往更快。
+
+‌不适合的场景‌：
+
+‌数据量较小‌：当元素数量很少时，并行化的管理开销（Fork/Join 框架的线程调度）远超计算本身带来的收益。
+‌源数据不支持高效拆分‌：例如 LinkedList 或 IO 流，它们无法像 ArrayList 那样通过索引快速均分，导致并行效率极低甚至退化为串行。
+‌有状态 Lambda 的危险性‌：
+在并行流中，多个线程会同时处理流中的不同元素。如果 Lambda 表达式修改了外部共享变量（如 ArrayList、计数器），由于缺乏同步机制，会导致‌竞态条件（Race Condition）‌。
+具体后果包括：
+
+‌数据丢失或覆盖‌：多个线程同时写入同一位置。
+‌集合结构破坏‌：如 ArrayList 非线程安全，并发添加可能导致内部数组索引混乱，抛出 ArrayIndexOutOfBoundsException 或数据不一致。
+‌结果不可预测‌：每次运行结果可能不同，违背了函数式编程的确定性原则。
