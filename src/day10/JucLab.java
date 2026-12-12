@@ -172,12 +172,7 @@ public class JucLab {
         }
 
         ReentrantLock lock = new ReentrantLock();
-        int[] count = {0}; // Using array to allow modification in lambda if needed, but AtomicInteger is safer/easier.
-        // Spec says "shared count +1". Let's use AtomicInteger for the counter itself to be safe,
-        // but the LOCK protects the operation. Actually, if we use lock, we can use a plain int if it was a field,
-        // but in local method, we need a mutable container. AtomicInteger is fine inside lock too.
-        // Or just use an int[] wrapper.
-
+        int[] count = {0};
 
         Thread[] ts = new Thread[threads];
         for (int i = 0; i < threads; i++) {
@@ -335,7 +330,9 @@ public class JucLab {
         if (threads == 0) {
             return 0;
         }
-
+        if (threads < 0){
+            throw new IllegalArgumentException("threads must be >= 0");
+        }
         Semaphore sem = new Semaphore(permits);
         AtomicInteger inside = new AtomicInteger(0);
         AtomicInteger peak = new AtomicInteger(0);
@@ -345,6 +342,13 @@ public class JucLab {
             ts[i] = new Thread(() -> {
                 try {
                     sem.acquire();
+                }catch (InterruptedException e){
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+
+                try {
+
                     int cur = inside.incrementAndGet();
                     // Update peak atomically
                     peak.accumulateAndGet(cur, Math::max);
@@ -352,11 +356,12 @@ public class JucLab {
                     // Simulate work to ensure overlap
                     Thread.sleep(5);
 
-                    inside.decrementAndGet();
 
                 } catch (InterruptedException e) {
+
                     Thread.currentThread().interrupt();
                 }finally {
+                    inside.decrementAndGet();
                     sem.release();
                 }
             });

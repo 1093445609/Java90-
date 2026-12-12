@@ -435,6 +435,10 @@ public class PoolLab {
         if (cap < 0 || tasks < 0) {
             throw new IllegalArgumentException("cap and tasks must be >= 0");
         }
+        if (tasks == 0 ){
+            return 0;
+        }
+
 
         BlockingQueue<Runnable> queue;
         if (cap == 0) {
