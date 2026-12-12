@@ -1,0 +1,188 @@
+================================================================
+ Day 10 答题纸 · 线程池与 JUC 并发工具
+================================================================
+ 只有这一份答题纸：第 0 部分 3 题 + 第 1 部分 5 题 = 8 题，全都要填。
+ 只在每个【答】后面写答案，不要另建文件、不要把题目复述一遍。
+ 答不出就写「不会」——抄一段自己看不懂的话，比写「不会」扣分更狠。
+
+
+================================================================
+ 第 0 部分 · 开场抽查（5 分钟，必须交，空着按缺项算）
+================================================================
+
+S1.【术语精度 · D9 尾巴复测】
+  上次（Day 9）你答业务题时说「ConcurrentHashMap 用分段锁/CAS」被扣了 1 分：
+  JDK 7 和 JDK 8 的 ConcurrentHashMap 保证线程安全的实现到底分别是什么？
+  请说准：JDK 7 用什么、JDK 8 改成了什么（锁的粒度是什么），
+  并说出它和 Hashtable、Collections.synchronizedMap 的区别。
+
+【答】JDK 7 的 ConcurrentHashMap 用「分段锁 Segment」：整个桶数组切成若干 Segment，每个 Segment 继承 ReentrantLock，
+锁粒度是 Segment，不同 Segment 可并发写。JDK 8 改成「CAS + synchronized 锁单个桶（Node 头节点）」：锁粒度细化到一个桶，空桶用 CAS 插入，
+非空桶 synchronized 锁头节点，并发度大幅提高。与 Hashtable 区别：Hashtable 全表一把 synchronized 锁，任何读写都串行；
+Collections.synchronizedMap 也是全表一个 mutex 包装，所有方法加同一把锁，且迭代时要手动 synchronized。
+ConcurrentHashMap 锁粒度小、读不加锁（JDK 8 的 get 无锁，靠 volatile），并发性能远高于前两者。
+
+
+
+S2.【间隔复习 · D9 线程池理由】
+  上次面试 Q1 你背过「实际项目用线程池而不是 new Thread 的理由」。
+  这次不背理由，说机制：往 ThreadPoolExecutor 提交一个任务后，
+  它依次经过哪几个判断（core → 队列 → max → 拒绝）？
+  四个构造参数 corePoolSize / maximumPoolSize / workQueue / handler
+  分别在这个流程里起什么作用？
+
+【答】提交任务后依次判断：
+①当前线程数 < corePoolSize，直接新建核心线程执行；
+②核心线程已满，任务进 workQueue 排队；
+③队列满且线程数 < maximumPoolSize，新建非核心线程执行；
+④队列满且线程数已达 maximumPoolSize，交给 handler 拒绝。corePoolSize 是常驻核心线程上限；
+maximumPoolSize 是线程总数上限，只在队列满后才启用；
+workQueue 是核心线程满后的缓冲队列，决定何时触发扩容到 max；
+handler 是队列满且线程达 max 后的兜底策略。
+
+
+
+S3.【每日 5 分钟找错题 · 四格 · 边界值 0 第 9 次】
+  下面这段代码想用线程池把 1 到 100 累加起来，结果既不对也可能拖垮服务。
+  里面藏了 4 处错（含 1 处边界值 0 惯性、1 处「没关线程池」、1 处异常吞掉）。
+  按「谁 / 什么时候 / 会怎样 / 怎么修」四格逐条写满，【怎么修】要给改好的代码片段：
+
+    public class BadPool {
+        public static long sum() {
+            ExecutorService pool = Executors.newCachedThreadPool();
+            AtomicLong total = new AtomicLong(0);
+            for (int i = 1; i < 100; i++) {        // ← 看清楚起点
+                pool.submit(() -> total.addAndGet(i));
+            }
+            return total.get();                    // ← 看清楚这一行什么时候执行
+        }
+    }
+
+  提示：① 提交完没等任务跑完就取结果；② 循环起点漏了 0（边界值）；
+        ③ newCachedThreadPool 无上限，高并发会 OOM；④ 线程池从没 shutdown。
+  注意：题目说「1 到 100 累加」，那第 ④ 处之外的循环边界你要自己判断
+        「漏的是 0 还是 100」——别照抄提示，想清楚 1..100 到底该怎么写。
+
+ 错 1：
+【谁】主线程 / 调用方
+【什么时候】for 循环提交完任务后立即执行 return total.get()
+【会怎样】任务还没跑完就取结果，返回 0 或中间值，结果错误
+【怎么修】提交后收集 Future 并 get 等待，或用 CountDownLatch 等待全部完成，再取 total。
+
+ 错 2：
+【谁】循环边界 i
+【什么时候】for 循环条件与起点
+【会怎样】题目要 1 到 100，代码写成 i=1; i<100，漏了 100，累加少 100
+【怎么修】改为 for (int i = 1; i <= 100; i++)，起点 1 正确，终点补到 100。
+
+ 错 3：
+【谁】线程池创建方式
+【什么时候】newCachedThreadPool 在高并发提交时
+【会怎样】最大线程数无上限，任务堆积会无限建线程，导致 OOM 或拖垮服务
+【怎么修】自己 new ThreadPoolExecutor，指定 core、max、有界队列和拒绝策略。
+
+ 错 4：
+【谁】线程池资源
+【什么时候】方法返回后
+【会怎样】线程池从未 shutdown，线程和队列资源泄漏，进程无法正常退出
+【怎么修】finally 中调用 pool.shutdown()，等待终止后再返回。
+
+改好的核心片段：
+ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 8, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(100), new ThreadPoolExecutor.CallerRunsPolicy());
+AtomicLong total = new AtomicLong(0);
+CountDownLatch latch = new CountDownLatch(100);
+try {
+for (int i = 1; i <= 100; i++) {
+final int v = i;
+pool.submit(() -> { try { total.addAndGet(v); } finally { latch.countDown(); } });
+}
+latch.await();
+return total.get();
+} finally {
+pool.shutdown();
+}
+
+================================================================
+ 第 1 部分 · Day 10 面试题
+================================================================
+
+Q1. 线程池七大参数与执行流程
+    ThreadPoolExecutor 的七个构造参数分别是什么？
+    「核心线程数」和「最大线程数」在什么情况下才会用到 maximumPoolSize？
+    提交一个任务后，从 core 到队列到 max 到拒绝，完整流程说一遍。
+
+【答】七个参数：corePoolSize、maximumPoolSize、keepAliveTime、unit、workQueue、threadFactory、handler。
+maximumPoolSize 只在「核心线程已满且 workQueue 已满」时才用到，此时新建非核心线程直到达到 max。
+完整流程：提交任务→线程数<core 则新建核心线程执行→否则入 workQueue 排队→队列满且线程数<max 则新建非核心线程→队列满且线程数=max 则执行拒绝策略 handler。
+
+
+
+Q2. shutdown vs shutdownNow / 四种拒绝策略
+    shutdown() 和 shutdownNow() 有什么区别（是否接收新任务 / 是否执行完队列 / 返回值）？
+    isTerminated() 什么时候才返回 true？
+    四种拒绝策略（Abort / CallerRuns / Discard / DiscardOldest）分别怎么做？
+    生产环境为什么一般不用 Executors 工厂方法，而要自己 new ThreadPoolExecutor？
+
+【答】shutdown()：不再接收新任务，但会执行完队列中已提交任务，无返回值（void）。
+shutdownNow()：不接收新任务，尝试中断正在执行的任务，返回队列中未执行的任务 List，不保证已提交任务执行完。
+isTerminated() 只有在 shutdown/shutdownNow 被调用且所有任务执行完毕、线程池完全关闭后才返回 true。
+四种拒绝策略：AbortPolicy 抛 RejectedExecutionException；CallerRunsPolicy 由提交任务的线程自己执行；
+DiscardPolicy 静默丢弃新任务；DiscardOldestPolicy 丢弃队列最老任务再尝试提交。
+生产不用 Executors 是因为 newFixedThreadPool/newSingleThreadExecutor 用无界队列可能 OOM，
+newCachedThreadPool/newScheduledThreadPool 线程数无上限也可能 OOM，
+自己 new ThreadPoolExecutor 可明确有界队列、线程上限和拒绝策略，资源可控。
+
+
+
+Q3. CAS 与原子类
+    AtomicInteger.incrementAndGet() 的底层靠什么保证原子性？
+    CAS 操作的三个操作数是什么？它的经典缺陷 ABA 是怎么回事，怎么解决？
+    LongAdder 高并发下为什么比 AtomicInteger 快？什么场景选 LongAdder、什么场景选 AtomicInteger？
+
+【答】
+AtomicInteger.incrementAndGet() 底层靠 CAS（Unsafe.compareAndSwapInt）自旋保证原子性，不靠锁。
+CAS 三个操作数：内存地址 V、预期旧值 A、新值 B，仅当 V 处值等于 A 才更新为 B。ABA 问题：值从 A 改成 B 又改回 A，CAS 误以为没变；
+解决用 AtomicStampedReference 加版本号。LongAdder 高并发下把累加分散到多个 Cell 分段累加，减少 CAS 自旋冲突，最后 sum 汇总，
+所以比 AtomicInteger 快；
+选 LongAdder 用于高并发计数统计（如 QPS），选 AtomicInteger 用于需要精确读当前值、CAS 语义明确的场景。
+
+
+Q4. ReentrantLock vs synchronized
+    ReentrantLock 相比 synchronized 多了哪些能力（至少说 3 点）？
+    「可重入」是什么意思？公平锁和非公平锁的区别是什么？
+    为什么 unlock() 必须放在 finally 块里？不放在里面会发生什么？
+
+【答】
+ReentrantLock 比 synchronized 多：
+①可中断获取锁 lockInterruptibly；
+②可超时 tryLock(timeout)；
+③可非阻塞尝试 tryLock()；
+④支持公平锁；
+⑤可绑定多个 Condition 精确唤醒。可重入指同一线程可重复获取同一把锁，内部计数加一，释放时减一，避免自己把自己锁死。
+公平锁按等待顺序分配锁，非公平锁允许插队抢锁，吞吐更高但可能饥饿。
+unlock() 必须放 finally，因为临界区抛异常时若不 finally 释放，锁永远不释放，其他线程永久阻塞。
+
+
+Q5. 三大同步工具对比
+    CountDownLatch、CyclicBarrier、Semaphore 分别解决什么问题？
+    关键区别：CountDownLatch 能复用吗？CyclicBarrier 呢？
+    Semaphore 的 permits 在本题（semaphoreLimit）里起到什么作用？
+    再按四格说清：如果 Semaphore 的 acquire() 之后忘了 release() 会发生什么。
+
+【答】
+CountDownLatch：一个或多个线程等待其他 N 个线程完成（倒计数到 0 放行），一次性，不能复用。
+CyclicBarrier：一组线程互相等待到齐后一起继续，可循环复用（reset）。
+Semaphore：控制同时访问资源的线程数，permits 是许可数，semaphoreLimit 里 permits 限制并发上限，acquire 拿许可、release 归还。
+Semaphore 忘 release 的四格：谁——获取许可的线程；
+什么时候——acquire 后正常或异常路径未 release；
+会怎样——许可逐渐耗尽，后续线程永久阻塞，服务假死；
+怎么修——acquire 后紧跟 try，release 放 finally，保证任何路径都归还。
+
+
+================================================================
+ 交卷前自查
+================================================================
+ - [ ] 第 0 部分 S1—S3 三题都填了（S3 四格齐全、每处【怎么修】给了代码）
+ - [ ] 第 1 部分 Q1—Q5 五题都填了
+ - [ ] 没有把题目复述一遍、没有零宽字符、没有 markdown 代码围栏残留
+ - [ ] 答案全部写在【答】后面，没有另起注释块

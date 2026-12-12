@@ -1,0 +1,172 @@
+以下是 Day 9 答题纸的完整作答。
+
+第 0 部分 · 开场抽查
+
+S1.【D8 间隔复习 · 惰性求值】‌
+   Optional.ofNullable(x).orElse(expensive()) 和 .orElseGet(() -> expensive())
+   有什么区别？在什么情况下前者会真的出事（说出触发条件，别只说「性能差」）？
+【答】
+orElse(expensive()) 会‌无条件先计算‌ expensive() 的返回值，再判断 Optional 是否有值；
+orElseGet(() -> expensive()) 只在 Optional 为空时才执行 lambda。
+
+真正出事的触发条件‌：expensive() 带‌副作用‌或‌会抛异常‌。例如 expensive() 是删除记录、发消息、扣库存这类非幂等操作，
+当 x 不为 null 时，orElse 仍会执行它，造成‌误删/重复发送/重复扣款‌；若 expensive() 内部抛运行时异常，
+即使 x 有值，程序也会因参数预计算而崩溃，而 orElseGet 会正常返回 x。
+
+S2.【D3/D4 间隔复习 · HashMap 扩容】‌
+ JDK7 的 HashMap 在多个线程同时扩容时，为什么可能形成环形链表、让 CPU 跑到 100%？
+   JDK8 改动了哪两处来避免？（提示：插入方向 + 扩容拆分方式）
+【答】
+JDK7 采用‌头插法‌，多线程同时扩容时，两个线程对同一桶的链表重排可能互相覆盖 next 指针，使链表首尾相连形成‌环形链表‌；
+此后任何 get() 遍历到该桶就会死循环，CPU 飙到 100%。
+
+JDK8 改了两处：
+① ‌插入方向‌改为‌尾插法‌，扩容时保持相对顺序，不再反转链表；
+② ‌扩容拆分方式‌改为按 hash & oldCap 判断，把原链表‌拆成高低位两条链‌（lo/hi），分别挂到新表的原索引和原索引+oldCap 位置，避免多线程互相干扰成环。
+
+S3.【每日 5 分钟找错题 · 四格】‌
+  下面代码想用 8 个线程共同把 count 加到 80000，实际结果既不对也不稳定。
+   里面藏了 4 处错（含 1 处边界值 0 惯性、1 处「没跑完就打印」）。
+   按「谁 / 什么时候 / 会怎样 / 怎么修」四格逐条写满，【怎么修】要给改好的代码片段：
+
+     public class BadCounter implements Runnable {
+         private int count = 0;
+         public void run() {
+             for (int i = 1; i < 10000; i++) {   // ← 看清楚起点和终点
+                 count++;
+             }
+         }
+         public static void main(String[] args) {
+             BadCounter task = new BadCounter();
+             for (int i = 0; i < 8; i++) new Thread(task).start();
+             System.out.println(task.count);      // ← 看清楚这一行什么时候执行
+         }
+     }
+
+错 1：‌
+【谁】private int count = 0; 这个共享变量，以及 count++ 这一行。
+【什么时候】8 个线程并发执行 count++ 时。
+【会怎样】count++ 是「读-改-写」三步非原子操作，多线程交错执行导致‌丢失更新‌，最终结果远小于 80000 且每次运行都不同。
+【怎么修】改用原子类：
+
+java
+private final AtomicInteger count = new AtomicInteger(0);
+// 循环内
+count.incrementAndGet();
+
+
+错 2：‌
+【谁】for (int i = 1; i < 10000; i++) 的起点和终点。
+【什么时候】每次 run() 执行时。
+【会怎样】从 1 开始、到 9999 结束，每个线程只加 9999 次，8 个线程共 79992 次，‌永远到不了 80000‌（边界值 0 惯性：漏了 i=0，也漏了 i=10000）。
+【怎么修】
+
+java
+for (int i = 0; i < 10000; i++) {
+    count.incrementAndGet();
+}
+
+
+错 3：‌
+【谁】System.out.println(task.count); 这一行。
+【什么时候】主线程启动 8 个线程后立即执行。
+【会怎样】‌没跑完就打印‌：主线程不等待子线程结束，打印时子线程可能刚开始甚至没开始，输出 0 或很小的数，结果不稳定。
+【怎么修】用 join() 等待全部线程结束：
+
+java
+Thread[] ts = new Thread[8];
+for (int i = 0; i < 8; i++) {
+    ts[i] = new Thread(task);
+    ts[i].start();
+}
+for (Thread t : ts) {
+    t.join();
+}
+System.out.println(task.count.get());
+
+
+错 4：‌
+【谁】count 字段的‌可见性‌（未加 volatile / 未同步）。
+【什么时候】主线程读取 task.count 时。
+【会怎样】子线程的修改可能停留在各自工作内存，主线程读到‌过期值‌，即使线程都跑完也可能打印旧值。
+【怎么修】用 AtomicInteger（内部 volatile 保证可见性）或给字段加 volatile：
+
+java
+private volatile int count = 0;   // 若仍用 int，需配合 synchronized 保证原子性
+
+
+推荐直接用 AtomicInteger，一次解决原子性 + 可见性。
+
+
+第 1 部分 · Day 9 面试题
+
+Q1. 创建线程的 3 种方式‌
+创建线程有哪 3 种方式？各自优缺点是什么？
+    实际项目里为什么基本都用线程池，而不是每次 new Thread()？（说出至少 2 条理由）
+【答】
+
+继承 Thread 类‌，重写 run()。优点：写法简单；缺点：Java 单继承，继承 Thread 后无法再继承其他类，扩展性差。
+实现 Runnable 接口‌。优点：可继续继承其他类、多个线程可共享同一 Runnable 实例；缺点：无返回值、不能抛受检异常。
+实现 Callable 接口 + FutureTask‌。优点：有返回值、可抛异常、可取消；缺点：写法稍复杂。
+
+实际项目用线程池而非 new Thread() 的理由‌：
+① ‌复用线程‌，避免频繁创建销毁的开销（创建线程成本高）；
+② ‌控制并发数量‌，防止无限制创建线程导致 OOM 或系统崩溃；
+③ 统一管理任务队列、拒绝策略、监控与异常处理。
+
+Q2. start() 与 run()
+start() 和 run() 有什么区别？直接调用 run() 会发生什么？
+    同一个 Thread 对象能 start() 两次吗？会抛什么异常？（写出异常类名）
+
+【答】
+start() 会‌启动一个新线程‌，由 JVM 调度执行 run()，是真正的并发。
+直接调用 run() 只是‌普通方法调用‌，在当前线程（通常是 main）里同步执行，‌不会创建新线程‌，失去多线程意义。
+
+同一个 Thread 对象‌不能 start() 两次‌，第二次会抛 IllegalThreadStateException‌（线程状态已不是 NEW）。
+
+Q3. 线程安全三要素‌
+线程安全的三要素（原子性 / 可见性 / 有序性）分别指什么？
+    synchronized 能保证哪几个？volatile 能保证哪几个、不能保证哪一个？
+    为什么说「volatile 不是锁的替代品」？请写出对应的英文术语
+【答】
+
+原子性‌：一个或多个操作要么全部执行成功、要么全部不执行，中间不被中断。
+可见性‌：一个线程对共享变量的修改，其他线程能立即看到。
+有序性‌：程序执行顺序符合代码逻辑，编译器/CPU 不进行破坏语义的指令重排。
+
+synchronized 三者都能保证（互斥保证原子性，内存屏障保证可见性与有序性）。‌volatile 只保证‌可见性和有序性‌，‌不保证原子性‌（如 volatile int i; i++ 仍不安全）。
+
+所以说「volatile 不是锁的替代品」——它不能互斥，无法保证复合操作的原子性。对应英文术语：‌Atomicity（原子性）、Visibility（可见性）、Ordering（有序性）‌。
+
+Q4. synchronized 锁对象与可重入‌
+synchronized 加在 ① 实例方法 ② 静态方法 ③ synchronized(lock) 代码块上，
+    分别锁的是什么对象？什么叫「可重入」？
+    再说一个死锁的最小例子（4 个必要条件能说出 2 个即可）
+【答】
+
+① ‌实例方法‌：锁的是‌当前实例对象 this‌。
+② ‌静态方法‌：锁的是‌当前类的 Class 对象‌（Xxx.class）。
+③ synchronized(lock) 代码块‌：锁的是‌括号里指定的那个对象‌。
+
+可重入‌：同一线程已持有某把锁时，再次请求同一把锁可以直接获得，不会自己把自己锁死。JVM 通过锁的计数器实现（进入 +1，退出 -1，归零释放）。
+
+死锁最小例子‌：线程 A 持有锁 1 请求锁 2，线程 B 持有锁 2 请求锁 1，互相等待。四个必要条件中可说出：‌互斥‌（资源不可共享）、‌请求并保持‌（持有并等待）、‌不可剥夺‌、‌循环等待‌。
+
+Q5. 线程状态与 sleep/wait/interrupt
+ Thread.State 有哪 6 种状态？BLOCKED 和 WAITING 有什么区别？
+    sleep() 和 wait() 有什么区别（锁是否释放 / 属于哪个类 / 怎么唤醒，至少说 2 点）？
+    interrupt() 是干什么用的？它会直接把线程杀掉吗？
+
+【答】
+Thread.State 六种状态‌：NEW、RUNNABLE、BLOCKED、WAITING、TIMED_WAITING、TERMINATED。
+
+BLOCKED vs WAITING‌：BLOCKED 是等待‌获取 synchronized 锁‌（被动，锁被别的线程占着）；
+WAITING 是调用 wait()/join()/park() 后‌主动无限期等待‌，需别的线程唤醒。
+
+sleep() vs wait()‌：
+① sleep 属于 Thread‌类，wait 属于 Object‌类；
+② sleep ‌不释放锁‌，wait ‌释放锁‌
+；③ sleep 到时自动醒，wait 需 notify()/notifyAll() 唤醒（可带超时）。
+
+interrupt()‌：用于‌通知线程中断‌，设置中断标志位（阻塞中的线程会抛 InterruptedException）。
+它‌不会直接杀掉线程‌，是否响应中断由线程自己决定（检查 isInterrupted() 或捕获异常后退出）。
