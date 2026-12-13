@@ -1,0 +1,181 @@
+============================================================
+ Day 11 答题纸：Spring IOC / DI 与手写迷你 IOC 容器
+============================================================
+【本文件由导师预建，只在【答】后填内容，不要改题目、不要新建文件】
+【第 0 部分 S1—S3 是开场抽查，做实现之前先答；第 1 部分 Q1—Q5 是面试题】
+答不出就写「不会」，抄一段自己看不懂的话比写「不会」扣分更狠。
+
+------------------------------------------------------------
+第 0 部分 · 开场抽查（5 分钟，动手写代码前先答完）
+------------------------------------------------------------
+
+S1. 【术语精度】IOC 和 DI 是一回事吗？BeanFactory 与 ApplicationContext
+    有什么区别？请分别用一句话说准，不要混着说。
+    【答】IOC（控制反转）是设计思想，指将对象的创建和依赖关系管理权交给容器；
+    DI（依赖注入）是 IOC 的具体实现手段，指容器在运行时动态将依赖对象注入到组件中。
+    BeanFactory 是 Spring 最基础的容器接口，提供基本的 DI 功能，懒加载；
+    ApplicationContext 是 BeanFactory 的子接口，提供了更多企业级功能（如事件发布、国际化、AOP 支持等），默认预加载单例 Bean。
+
+S2. 【机制】说清楚一次 getBean("userService", UserService.class) 从
+    「容器里只有 BeanDefinition」到「返回可用对象」的完整流程。
+    要求提到：单例缓存查不查、实例化、@Autowired 字段注入时依赖怎么找、
+    多候选怎么消歧、@Init 什么时候调、结果放哪。
+    【答】
+    1. 查一级缓存（singletonObjects），若有直接返回。
+    2. 若无，检查是否正在创建（解决循环依赖），若未开始则标记为正在创建。
+    3. 实例化：通过反射调用构造器创建原始对象（Raw Bean）。
+    4. 属性填充（@Autowired）：遍历字段，若需注入依赖，递归调用 getBean 获取依赖 Bean；若存在多个候选 Bean，先按类型过滤，再按 @Primary 或 @Qualifier 或字段名（byName）消歧。
+    5. 初始化：执行 Aware 接口方法、BeanPostProcessor.postProcessBeforeInitialization、@PostConstruct/init-method、BeanPostProcessor.postProcessAfterInitialization（此处可能生成 AOP 代理）。
+    6. 将最终 Bean 放入一级缓存，移除正在创建标记，返回 Bean。
+
+S3. 【排查四格 + 边界 0 第 10 次】下面是一段「错误版手写 IOC 创建方法」，
+    请找出 4 处错，每处按四格写清楚。
+    （提示：故意写着「一共 5 处错，含边界 0」，别被带偏，按你实跑看到的写）
+
+        private Object create(String name, Class<?> type) {
+            Object bean = singletons.get(name);           // ①
+            if (bean != null) return bean;
+            try {
+                bean = type.getDeclaredConstructor().newInstance();
+                for (Field f : type.getDeclaredFields()) {
+                    if (f.isAnnotationPresent(Autowired.class)) {
+                        f.setAccessible(true);
+                        f.set(bean, create(f.getType().getSimpleName(), f.getType()));
+                    }
+                }
+                singletons.put(name, bean);                // ②
+            } catch (Exception e) {
+                // 出错了就先放着，下次再说                  // ③
+            }
+            creating.add(name);                            // ④
+            return bean;
+        }
+
+    四格格式（每处一格，复制 4 次）：
+    ┌ 在哪：行号/锚点
+    ├ 为什么错：说清后果
+    ├ 怎么修：给出代码
+    └ 怎么验证：写一条能跑的断言或边界值
+    【答】
+       错 1：循环依赖检测缺失
+       【在哪】行号 ① singletons.get(name) 之前
+       【为什么错】代码直接进入实例化流程，没有检查 creating 集合。若 A 依赖 B，B 又依赖 A，会导致无限递归直到栈溢出（StackOverflowError），而不是抛出预期的 CyclicDependencyException。
+       【怎么修】在方法开头添加检测：
+            if (creating.contains(name)) {
+                throw new CyclicDependencyException("Circular dependency: " + name);
+            }
+            creating.add(name);
+       【怎么验证】注册互相依赖的 CycleA 和 CycleB，断言 getBean("cycleA") 抛出 CyclicDependencyException
+
+       错 2：Bean 名称解析错误
+       【在哪】行号 f.set(bean, create(f.getType().getSimpleName(), f.getType()))
+       【为什么错】使用 getSimpleName() 作为 Bean 名称不符合 Java Beans 规范（如 URLParser 应变为 URLParser 而非 urlParser，且未处理首字母小写规则）。
+       这会导致找不到已注册的 Bean（如注册名为 userService，却去查 UserService），或命名冲突。
+       [怎么修]：使用标准的 decapitalize 逻辑生成名称，或通过类型反查已注册的 BeanName：
+
+       java
+       String depName = decapitalize(f.getType().getSimpleName());
+       // 或者更严谨地遍历 definitions 查找匹配类型的 beanName
+       Object dep = getBean(depName, f.getType());
+       f.set(bean, dep);
+       【怎么验证】注册 URLParser，断言其 BeanName 为 URLParser 而非 urlParser；或注册 UserService，断言能通过字段注入找到名为 userService 的 Bean
+
+       错 3：异常被静默吞掉
+       【在哪】行行号 ③ catch (Exception e) { // ... }
+       【为什么错】捕获异常后不做任何处理，导致创建失败时返回 null 或部分初始化的对象。后续使用该 Bean 时会抛出难以排查的 NullPointerException，且掩盖了真实的配置错误（如无默认构造器）。
+       【怎么修】将受检异常包装为运行时异常抛出：
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to create bean: " + name, e);
+            }
+
+       【怎么验证】注册一个没有公共无参构造器的类，断言 getBean 抛出 RuntimeException 或 BeanCreationException，而不是返回 null
+
+       错 4：Prototype Bean 被错误缓存
+       【在哪】行号 ② singletons.put(name, bean)
+       【为什么错】代码无条件将所有创建的 Bean 放入 singletons 缓存。对于 @Scope("prototype") 的 Bean，每次 getBean 都应创建新实例，放入缓存会导致后续请求返回同一实例，违背原型作用域定义。
+       【怎么修】仅当 Bean 是单例时才放入缓存：if (isSingleton(name)) { // 需实现 isSingleton 逻辑
+                                  singletons.put(name, bean);
+                              }
+       【怎么验证】注册 PrototypeBean，连续两次调用 getBean("prototypeBean")，断言返回的两个对象引用不相等 (obj1 != obj2)。
+
+------------------------------------------------------------
+第 1 部分 · 面试题（把答案写在【答】后）
+------------------------------------------------------------
+
+Q1. 什么是 IOC（控制反转）和 DI（依赖注入）？为什么用了容器之后
+    代码更好测、更好扩展？Spring 里 Bean 常见的作用域有哪些？
+    【答】IOC（Inversion of Control）是一种设计原则，将对象的创建、生命周期管理和依赖关系的维护从代码中剥离，交给容器处理。
+       DI（Dependency Injection）是 IOC 的一种实现方式，容器在运行时将依赖对象注入到目标对象中。
+       好处：
+       1. 更好测：可以通过 Mock 替换依赖，进行单元测试。
+       2. 更好扩展：解耦了组件间的硬编码依赖，修改实现类只需配置，符合开闭原则。
+       Spring Bean 常见作用域：singleton（默认，单例）、prototype（多例）、request（每次 HTTP 请求）、
+       session（每个 HTTP Session）、application（ServletContext 生命周期）、websocket。
+
+Q2. BeanFactory 和 ApplicationContext 的区别是什么？为什么说
+    ApplicationContext 是「更高级的容器」？各自适合什么场景？
+    【答】
+    区别：
+    1. 继承关系：ApplicationContext 继承自 BeanFactory。
+    2. 加载时机：BeanFactory 懒加载（getBean 时才创建）；ApplicationContext 默认预加载所有单例 Bean（启动时创建）。
+    3. 功能：ApplicationContext 提供了更多企业级功能，如国际化（MessageSource）、事件发布（ApplicationEventPublisher）、资源加载（ResourceLoader）、AOP 自动代理等。
+    ApplicationContext 是“更高级”因为它集成了更多框架服务。
+    场景：BeanFactory 适合资源受限环境（如 Applet、移动端旧架构）；ApplicationContext 适合绝大多数企业级 Java 应用（Web、Spring Boot）。
+
+Q3. 说清楚一个单例 Bean 的完整生命周期：从实例化 → 属性填充 →
+    初始化 → 使用 → 销毁，中间有哪些扩展点（Aware、
+    BeanPostProcessor、@PostConstruct / InitializingBean / init-method、
+    @PreDestroy / DisposableBean / destroy-method），顺序如何？
+    【答】单例 Bean 完整生命周期及扩展点顺序：
+
+    1.实例化（Instantiation）：反射创建对象。
+    2.属性填充（Populate Bean）：注入依赖（@Autowired）。
+    3.Aware 接口回调：若实现 BeanNameAware/BeanFactoryAware/ApplicationContextAware，调用 set 方法。
+    4.BeanPostProcessor.beforeInitialization：前置处理。
+    5.初始化（Initialization）：@PostConstruct 注解方法。InitializingBean.afterPropertiesSet()。自定义 init-method。
+    6.BeanPostProcessor.afterInitialization：后置处理（AOP 代理通常在此处生成）。
+    7.使用：Bean 就绪，存放在 singletonObjects 缓存中。
+    8.销毁（Destruction）：容器关闭时。
+      @PreDestroy 注解方法。
+      DisposableBean.destroy()。
+      自定义 destroy-method。
+
+Q4. 循环依赖是怎么产生的？Spring 的三级缓存分别存什么？
+    为什么不能只靠两级缓存解决 AOP 代理对象的循环依赖？
+    构造器注入的循环依赖为什么解决不了？
+    【答】循环依赖产生：A 依赖 B，B 依赖 A（或更长链条 A->B->C->A）。
+       Spring 三级缓存：
+       1.singletonObjects：一级缓存，存放完全初始化好的 Bean。
+       2.earlySingletonObjects：二级缓存，存放早期暴露的 Bean 实例（未填充属性/未初始化）。
+       3.singletonFactories：三级缓存，存放 ObjectFactory，用于生成早期引用（若有 AOP，此处生成代理对象）。
+       为什么不能只靠两级：若只有两级（无 Factory），当 A 被 B 依赖时，A 必须提前将自己放入二级缓存。
+       但如果 A 需要被 AOP 代理，二级缓存里放的是原始对象，B 拿到的是原始 A，而最终容器里放的是代理 A，导致 B 持有的 A 和容器里的 A 不一致。
+       三级缓存通过 Factory 延迟生成代理，确保 B 拿到的早期引用也是代理对象（如果需要），保证一致性。
+       构造器注入为什么解决不了：构造器注入需要在实例化时就提供依赖对象。
+       A 实例化需要 B，B 实例化需要 A，此时 A 尚未实例化，无法暴露任何引用（连原始对象都没有），因此无法打破循环，
+       只能抛 BeanCurrentlyInCreationException。
+
+Q5. @Autowired 的注入流程是怎样的（byType → byName → @Qualifier /
+    @Primary）？为什么现在更推荐构造器注入而不是字段注入？
+    我们手写版是怎么做多候选消歧的，和 Spring 差在哪？
+    【答】@Autowired 注入流程：
+       1.byType：根据字段类型在容器中查找候选 Bean。
+       若找到多个候选：
+       @Qualifier 先限定候选 → 多个中 @Primary 优先
+        再 byName → 仍不唯一抛 NoUniqueBeanDefinitionException
+       按字段名（byName）匹配：若有一个 Bean 的名称与字段名一致，选中它。
+       若仍无法确定，抛 NoUniqueBeanDefinitionException。
+       推荐构造器注入原因：
+       1. 保证依赖不可变（final 字段）。
+       2. 保证依赖不为 null（构造失败则对象不创建）。
+       3. 便于单元测试（无需反射或容器，直接 new）。
+       4. 避免循环依赖的隐蔽性（构造器循环依赖启动即报错，字段注入可能运行时才爆 NPE）。
+       手写版差异：
+       Spring 有复杂的解析器和缓存机制处理 byType/byName/Qualifier/Primary 优先级；
+       手写版通常简化为：先 byType 找列表，若大小为 1 直接注入；
+       若 >1，尝试 byName（字段名匹配 Bean 名）；
+       若仍不唯一，可简单抛异常或支持 @Primary 注解检查，缺乏 Spring 那样完善的 @Qualifier 解析和复杂的优先级链。
+
+============================================================
+ 交卷时本文件 8 题都要有字；S3 必须四格齐全且【怎么修】给代码。
+============================================================
